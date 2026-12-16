@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Moonlit Museum Heist</title>
+<style>
+  html,body{margin:0;height:100%;background:#070b1d;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center;font-family:Georgia,serif}
+  canvas{width:min(100vw,160vh);height:auto;box-shadow:0 24px 80px #000;border-radius:10px;background:#101735}
+</style>
+</head>
+<body>
+<canvas id="game" width="960" height="600" aria-label="Moonlit Museum Heist stealth game"></canvas>
+<script>
+"use strict";
+/* Moonlit Museum Heist — a complete top-down stealth game in one file.
+   WASD / arrows move · Shift sneaks · steal the gem, then reach the exit.
+   Guards patrol with occluded vision cones; walls and crates block sight. */
+const cv=document.getElementById("game"), ctx=cv.getContext("2d");
+const W=960,H=600, TAU=Math.PI*2;
+const params=new URLSearchParams(location.search);
+const SHOT=(params.get("shot")||"").toLowerCase();
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const lerp=(a,b,t)=>a+(b-a)*t;
+function angDiff(a,b){let d=(a-b)%TAU;if(d>Math.PI)d-=TAU;if(d<-Math.PI)d+=TAU;return d;}
+
+/* ---------- level data: x,y,w,h rectangles ---------- */
+const LEVELS=[
+ {name:"Gallery I — The Sapphire", gemName:"Moon Sapphire", gemColor:"#55c7ff",
+  start:{x:82,y:500}, gem:{x:838,y:112}, exit:{x:858,y:492},
+  walls:[[210,120,26,250],[430,230,26,250],[650,110,26,250],[210,120,246,24],[650,336,190,24]],
+  crates:[[300,430,54,54],[520,130,54,54],[740,430,54,54],[120,250,48,48],[545,430,48,48]],
+  guards:[{path:[[320,180],[320,420]],speed:62},{path:[[760,180],[560,180]],speed:55}],
+  coins:[[150,120],[480,90],[760,300],[380,520]]},
+ {name:"Gallery II — The Emerald", gemName:"Verdant Emerald", gemColor:"#39e6a3",
+  start:{x:78,y:108}, gem:{x:482,y:300}, exit:{x:868,y:500},
+  walls:[[180,210,300,24],[480,210,24,210],[180,420,300,24],[650,120,24,240],[650,360,220,24]],
+  crates:[[300,110,52,52],[300,300,52,52],[760,230,56,56],[120,330,48,48],[560,480,52,52],[790,90,46,46]],
+  guards:[{path:[[250,160],[700,160]],speed:70},{path:[[580,470],[580,270]],speed:64},{path:[[830,430],[700,430]],speed:58}],
+  coins:[[120,520],[430,120],[730,300],[880,140],[250,480]]},
+ {name:"Gallery III — The Star Ruby", gemName:"Star Ruby", gemColor:"#ff5f7a",
+  start:{x:480,y:528}, gem:{x:480,y:104}, exit:{x:84,y:528},
+  walls:[[150,150,24,300],[786,150,24,300],[150,150,240,24],[570,150,240,24],[330,300,300,24],[330,300,24,150],[606,300,24,150]],
+  crates:[[240,250,54,54],[666,250,54,54],[430,390,54,54],[240,470,48,48],[676,470,48,48],[455,205,50,50]],
+  guards:[{path:[[250,110],[710,110]],speed:76},{path:[[480,250],[480,500]],speed:66},
+          {path:[[110,300],[110,500]],speed:62},{path:[[850,500],[850,300]],speed:62}],
+  coins:[[90,100],[870,100],[480,350],[250,390],[710,390],[90,300]]}
+];
+
+/* ---------- state ---------- */
+let mode="title", levelIndex=0, level=null, player=null, guards=[], coins=[];
+let hasGem=false, detection=0, seenBy=null, time=0, totalTime=0, score=0, caught=0;
+let message="", messageT=0, paused=false, muted=false, frame=0;
+const keys=new Set();
+let audio=null;
+function beep(freq,dur,type="sine",gain=.05){
+  if(muted||SHOT)return;
+  try{
+    audio=audio||new (window.AudioContext||window.webkitAudioContext)();
+    const o=audio.createOscillator(),g=audio.createGain();
+    o.type=type;o.frequency.value=freq;g.gain.setValueAtTime(gain,audio.currentTime);
+    g.gain.exponentialRampToValueAtTime(.0001,audio.currentTime+dur);
+    o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+dur);
+  }catch(e){}
+}
+function loadLevel(i,keepScore=true){
+  levelIndex=i; level=LEVELS[i];
+  player={x:level.start.x,y:level.start.y,r:14,angle:-Math.PI/2,sneak:false,moving:false};
+  guards=level.guards.map(g=>({x:g.path[0][0],y:g.path[0][1],r:15,path:g.path,speed:g.speed,
+    target:1,wait:0,angle:Math.atan2(g.path[1][1]-g.path[0][1],g.path[1][0]-g.path[0][0]),alert:0}));
+  coins=level.coins.map(c=>({x:c[0],y:c[1],taken:false}));
+  hasGem=false; detection=0; seenBy=null; time=0; paused=false;
+  if(!keepScore){score=0;totalTime=0;caught=0;}
+  message="Steal the "+level.gemName+", then slip out unseen."; messageT=4;
+}
+loadLevel(0,false);
+
+/* deterministic screenshot scenes */
+if(SHOT){
+  if(SHOT==="play"){loadLevel(1);player.x=392;player.y=368;player.angle=-.5;player.sneak=true;
+    guards[0].x=520;guards[0].y=160;guards[0].angle=Math.PI;
+    guards[1].x=580;guards[1].y=330;guards[1].angle=Math.PI/2;guards[1].alert=.45;
+    guards[2].x=770;guards[2].y=430;guards[2].angle=Math.PI;
+    hasGem=false;detection=.45;score=350;totalTime=74;time=31;mode="play";}
+  else if(SHOT==="end"||SHOT==="caught"){loadLevel(0);player.x=355;player.y=300;player.angle=.4;
+    guards[0].x=320;guards[0].y=300;guards[0].angle=0;guards[0].alert=1;detection=1;caught=1;mode="caught";}
+  else if(SHOT==="win"){loadLevel(2);hasGem=true;score=2450;totalTime=186;mode="win";}
+  else if(SHOT==="clear"){loadLevel(0);hasGem=true;score=900;totalTime=58;mode="clear";}
+  else{loadLevel(0);mode="title";}
+  messageT=0;
+}
+
+/* ---------- geometry: sight lines blocked by walls & crates ---------- */
+function blockers(){return level.walls.concat(level.crates);}
+function segRect(x1,y1,x2,y2,r){
+  // sample-free slab test for segment vs rectangle
+  let tmin=0,tmax=1;const dx=x2-x1,dy=y2-y1;
+  for(const [p,q] of [[-dx,x1-r[0]],[dx,r[0]+r[2]-x1],[-dy,y1-r[1]],[dy,r[1]+r[3]-y1]]){
+    if(Math.abs(p)<1e-9){if(q<0)return false;}
+    else{const t=q/p;if(p<0)tmin=Math.max(tmin,t);else tmax=Math.min(tmax,t);if(tmin>tmax)return false;}
+  }
+  return true;
+}
+function lineOfSight(a,b){
+  for(const r of blockers()){
+    // shrink a hair so standing flush against cover still hides you
+    if(segRect(a.x,a.y,b.x,b.y,[r[0]+2,r[1]+2,r[2]-4,r[3]-4]))return false;
+  }
+  return true;
+}
+function rayHit(x,y,angle,maxD){
+  let best=maxD;const ex=x+Math.cos(angle)*maxD,ey=y+Math.sin(angle)*maxD;
+  for(const r of blockers()){
+    if(!segRect(x,y,ex,ey,r))continue;
+    // binary-search the entry point along the ray
+    let lo=0,hi=maxD;
+    for(let i=0;i<18;i++){const mid=(lo+hi)/2;
+      if(segRect(x,y,x+Math.cos(angle)*mid,y+Math.sin(angle)*mid,r))hi=mid;else lo=mid;}
+    best=Math.min(best,hi);
+  }
+  return best;
+}
+function collide(p){
+  p.x=clamp(p.x,44,W-44);p.y=clamp(p.y,76,H-40);
+  for(const r of blockers()){
+    const nx=clamp(p.x,r[0],r[0]+r[2]),ny=clamp(p.y,r[1],r[1]+r[3]);
+    const dx=p.x-nx,dy=p.y-ny,d=Math.hypot(dx,dy);
+    if(d<p.r&&d>0){p.x=nx+dx/d*p.r;p.y=ny+dy/d*p.r;}
+    else if(d===0){p.y=r[1]-p.r;}
+  }
+}
+
+/* ---------- update ---------- */
+function update(dt){
+  frame++;
+  if(messageT>0)messageT-=dt;
+  if(mode!=="play"||paused)return;
+  time+=dt;totalTime+=dt;
+  let dx=(keys.has("d")||keys.has("arrowright")?1:0)-(keys.has("a")||keys.has("arrowleft")?1:0);
+  let dy=(keys.has("s")||keys.has("arrowdown")?1:0)-(keys.has("w")||keys.has("arrowup")?1:0);
+  const len=Math.hypot(dx,dy);
+  player.sneak=keys.has("shift");player.moving=len>0;
+  if(len>0){
+    dx/=len;dy/=len;player.angle=Math.atan2(dy,dx);
+    const sp=player.sneak?92:178;
+    player.x+=dx*sp*dt;player.y+=dy*sp*dt;collide(player);
+  }
+  for(const g of guards){
+    if(g.wait>0){g.wait-=dt;g.angle+=Math.sin(frame*.02+g.x)*.35*dt;}
+    else{
+      const t=g.path[g.target],d=Math.hypot(t[0]-g.x,t[1]-g.y);
+      if(d<4){g.target=(g.target+1)%g.path.length;g.wait=.9;}
+      else{
+        const want=Math.atan2(t[1]-g.y,t[0]-g.x);
+        g.angle+=clamp(angDiff(want,g.angle),-2.6*dt,2.6*dt);
+        g.x+=Math.cos(want)*g.speed*dt;g.y+=Math.sin(want)*g.speed*dt;
+      }
+    }
+  }
+  // detection: inside a vision cone with clear sight fills the meter
+  seenBy=null;let strongest=0;
+  for(const g of guards){
+    const d=dist(g,player),view=player.sneak?205:248;
+    const inCone=d<view&&Math.abs(angDiff(Math.atan2(player.y-g.y,player.x-g.x),g.angle))<.52;
+    const sees=inCone&&lineOfSight(g,player);
+    g.alert=clamp(g.alert+(sees?dt*1.4:-dt*.7),0,1);
+    if(sees){seenBy=g;strongest=Math.max(strongest,(1-d/view)*(player.sneak?.55:1.15));}
+    if(d<30){detection=1;seenBy=g;}
+  }
+  detection=clamp(detection+(seenBy?dt*(.35+strongest):-dt*.55),0,1);
+  if(detection>=1){mode="caught";caught++;beep(160,.5,"sawtooth",.07);return;}
+  if(!hasGem&&dist(player,level.gem)<30){
+    hasGem=true;score+=500;message="Got the "+level.gemName+"! Now reach the exit door.";messageT=4;
+    beep(880,.18);setTimeout(()=>beep(1320,.25),120);
+  }
+  for(const c of coins)if(!c.taken&&dist(player,c)<22){c.taken=true;score+=50;beep(1560,.09,"triangle",.04);}
+  if(dist(player,level.exit)<34){
+    if(hasGem){
+      score+=Math.max(100,600-Math.floor(time)*4);
+      if(levelIndex>=LEVELS.length-1){mode="win";beep(784,.3);setTimeout(()=>beep(1046,.45),180);}
+      else{mode="clear";beep(659,.25);setTimeout(()=>beep(988,.35),150);}
+    }else if(messageT<=0){message="The exit is useless without the gem.";messageT=2;}
+  }
+}
+
+/* ---------- drawing ---------- */
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+function drawFloor(){
+  ctx.fillStyle="#18224d";ctx.fillRect(0,0,W,H);
+  for(let y=64;y<H;y+=44)for(let x=32;x<W-32;x+=44){
+    ctx.fillStyle=((x+y)/44)%2?"#1b2757":"#16204a";ctx.fillRect(x,y,44,44);
+  }
+  // central rug
+  ctx.fillStyle="#4a1f4d";rr(300,240,360,190,14);ctx.fill();
+  ctx.strokeStyle="#c9a24d";ctx.lineWidth=3;rr(314,254,332,162,10);ctx.stroke();
+  ctx.strokeStyle="#7d3a78";rr(336,276,288,118,8);ctx.stroke();
+  // moonlight pools from high windows
+  for(const [x,y] of [[180,150],[480,120],[790,170],[300,500],[700,500]]){
+    const g=ctx.createRadialGradient(x,y,8,x,y,130);
+    g.addColorStop(0,"rgba(190,220,255,.20)");g.addColorStop(1,"rgba(190,220,255,0)");
+    ctx.fillStyle=g;ctx.beginPath();ctx.ellipse(x,y,130,72,-.4,0,TAU);ctx.fill();
+  }
+  // outer walls + paintings
+  ctx.fillStyle="#0d1433";ctx.fillRect(0,56,W,10);ctx.fillRect(0,H-14,W,14);
+  ctx.fillRect(0,56,22,H);ctx.fillRect(W-22,56,22,H);
+  const art=["#7a4a8c","#2c6e8f","#8f5a2c","#3f7a4d","#8c3a4a","#4a5a9c"];
+  for(let i=0;i<6;i++){
+    const x=90+i*140;ctx.fillStyle="#c9a24d";ctx.fillRect(x,60,74,4);
+    ctx.fillStyle=art[i];ctx.fillRect(x+4,64,66,2);
+  }
+}
+function drawBlockers(){
+  for(const r of level.walls){
+    ctx.fillStyle="rgba(0,0,0,.35)";rr(r[0]+5,r[1]+7,r[2],r[3],5);ctx.fill();
+    ctx.fillStyle="#31407c";rr(r[0],r[1],r[2],r[3],5);ctx.fill();
+    ctx.fillStyle="#42559c";rr(r[0],r[1],r[2],Math.min(10,r[3]),5);ctx.fill();
+    ctx.strokeStyle="#c9a24d";ctx.lineWidth=1.5;rr(r[0]+2,r[1]+2,r[2]-4,r[3]-4,4);ctx.stroke();
+  }
+  for(const r of level.crates){
+    ctx.fillStyle="rgba(0,0,0,.4)";rr(r[0]+5,r[1]+7,r[2],r[3],4);ctx.fill();
+    ctx.fillStyle="#8a6134";rr(r[0],r[1],r[2],r[3],4);ctx.fill();
+    ctx.fillStyle="#a5793f";rr(r[0]+4,r[1]+4,r[2]-8,r[3]-8,3);ctx.fill();
+    ctx.strokeStyle="#6e4b24";ctx.lineWidth=3;
+    ctx.strokeRect(r[0]+4,r[1]+4,r[2]-8,r[3]-8);
+    ctx.beginPath();ctx.moveTo(r[0]+4,r[1]+4);ctx.lineTo(r[0]+r[2]-4,r[1]+r[3]-4);
+    ctx.moveTo(r[0]+r[2]-4,r[1]+4);ctx.lineTo(r[0]+4,r[1]+r[3]-4);ctx.stroke();
+  }
+}
+function drawCone(g){
+  const view=248,half=.52,steps=26;
+  ctx.beginPath();ctx.moveTo(g.x,g.y);
+  for(let i=0;i<=steps;i++){
+    const a=g.angle-half+(2*half*i/steps),d=rayHit(g.x,g.y,a,view);
+    ctx.lineTo(g.x+Math.cos(a)*d,g.y+Math.sin(a)*d);
+  }
+  ctx.closePath();
+  const grad=ctx.createRadialGradient(g.x,g.y,10,g.x,g.y,view);
+  const hot=g.alert>.05;
+  grad.addColorStop(0,hot?"rgba(255,90,70,.42)":"rgba(255,214,110,.34)");
+  grad.addColorStop(1,hot?"rgba(255,90,70,.02)":"rgba(255,214,110,.02)");
+  ctx.fillStyle=grad;ctx.fill();
+}
+function drawPerson(p,coat,hat,skin){
+  ctx.fillStyle="rgba(0,0,0,.45)";ctx.beginPath();ctx.ellipse(p.x,p.y+13,15,6,0,0,TAU);ctx.fill();
+  ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.angle);
+  ctx.fillStyle=coat;ctx.beginPath();ctx.ellipse(0,0,15,12,0,0,TAU);ctx.fill();
+  ctx.fillStyle=skin;ctx.beginPath();ctx.arc(3,0,8,0,TAU);ctx.fill();
+  ctx.fillStyle=hat;ctx.beginPath();ctx.arc(1,0,9,Math.PI*.55,Math.PI*1.45);ctx.fill();
+  ctx.fillRect(-10,-10,6,20);
+  ctx.restore();
+}
+function drawGem(x,y,color,scale=1){
+  ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);
+  const glow=ctx.createRadialGradient(0,0,2,0,0,44);
+  glow.addColorStop(0,color+"aa");glow.addColorStop(1,color+"00");
+  ctx.fillStyle=glow;ctx.beginPath();ctx.arc(0,0,44,0,TAU);ctx.fill();
+  ctx.fillStyle=color;ctx.beginPath();
+  ctx.moveTo(0,-18);ctx.lineTo(13,-5);ctx.lineTo(7,16);ctx.lineTo(-7,16);ctx.lineTo(-13,-5);ctx.closePath();ctx.fill();
+  ctx.fillStyle="rgba(255,255,255,.75)";ctx.beginPath();
+  ctx.moveTo(0,-18);ctx.lineTo(6,-5);ctx.lineTo(-6,-5);ctx.closePath();ctx.fill();
+  ctx.strokeStyle="#fff";ctx.lineWidth=1.4;ctx.stroke();
+  ctx.restore();
+}
+function drawWorld(){
+  drawFloor();
+  // exit door
+  const e=level.exit;
+  ctx.fillStyle=hasGem?"#1d7a4d":"#24305f";rr(e.x-26,e.y-34,52,68,7);ctx.fill();
+  ctx.strokeStyle=hasGem?"#7dffb0":"#8fa3e8";ctx.lineWidth=3;rr(e.x-26,e.y-34,52,68,7);ctx.stroke();
+  ctx.fillStyle="#fff";ctx.font="bold 13px Georgia";ctx.textAlign="center";
+  ctx.fillText("EXIT",e.x,e.y-42);
+  ctx.font="22px Georgia";ctx.fillText(hasGem?"➜":"🔒",e.x,e.y+8);
+  // pedestal + gem
+  if(!hasGem){
+    ctx.fillStyle="#0d1433";ctx.beginPath();ctx.ellipse(level.gem.x,level.gem.y+22,30,10,0,0,TAU);ctx.fill();
+    ctx.fillStyle="#3a4a8c";rr(level.gem.x-20,level.gem.y+12,40,16,4);ctx.fill();
+    drawGem(level.gem.x,level.gem.y+(SHOT?0:Math.sin(frame*.06)*3),level.gemColor);
+  }
+  for(const c of coins)if(!c.taken){
+    ctx.fillStyle="#ffd75e";ctx.beginPath();ctx.arc(c.x,c.y,8,0,TAU);ctx.fill();
+    ctx.strokeStyle="#b8860b";ctx.lineWidth=2;ctx.stroke();
+    ctx.fillStyle="#8a6508";ctx.font="bold 10px Georgia";ctx.textAlign="center";ctx.fillText("$",c.x,c.y+3.5);
+  }
+  for(const g of guards)drawCone(g);
+  drawBlockers();
+  for(const g of guards){
+    drawPerson(g,"#274690","#16265c","#e8b98d");
+    // flashlight + alert mark
+    ctx.fillStyle="#ffe9a8";ctx.beginPath();
+    ctx.arc(g.x+Math.cos(g.angle)*16,g.y+Math.sin(g.angle)*16,4,0,TAU);ctx.fill();
+    if(g.alert>.05){ctx.fillStyle=g.alert>.6?"#ff5040":"#ffd75e";
+      ctx.font="bold 22px Georgia";ctx.textAlign="center";ctx.fillText("!",g.x,g.y-24);}
+  }
+  drawPerson(player,player.sneak?"#20242e":"#2e3444","#10131c","#e8b98d");
+  if(hasGem)drawGem(player.x+14,player.y-14,level.gemColor,.55);
+  if(player.sneak){ctx.fillStyle="#bcd3ff";ctx.font="11px Georgia";ctx.textAlign="center";
+    ctx.fillText("sneaking",player.x,player.y+30);}
+}
+function drawHUD(){
+  ctx.fillStyle="rgba(7,11,29,.92)";ctx.fillRect(0,0,W,56);
+  ctx.strokeStyle="#c9a24d";ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(0,56);ctx.lineTo(W,56);ctx.stroke();
+  ctx.textAlign="left";ctx.fillStyle="#f4e7c3";ctx.font="bold 19px Georgia";
+  ctx.fillText("🌙 Moonlit Museum Heist",18,35);
+  ctx.font="15px Georgia";ctx.fillStyle="#bcd3ff";
+  ctx.fillText(level.name,330,35);
+  ctx.fillStyle="#ffd75e";ctx.fillText("Score "+score,640,35);
+  ctx.fillStyle="#bcd3ff";
+  const t=Math.floor(totalTime);
+  ctx.fillText("⏱ "+Math.floor(t/60)+":"+String(t%60).padStart(2,"0"),745,35);
+  ctx.fillText(hasGem?"💎 carried":"💎 steal it",825,35);
+  // detection eye meter
+  if(detection>.01&&mode==="play"){
+    ctx.fillStyle="rgba(0,0,0,.55)";rr(W/2-110,66,220,22,11);ctx.fill();
+    ctx.fillStyle=detection>.65?"#ff5040":"#ffd75e";rr(W/2-104,70,208*detection,14,7);ctx.fill();
+    ctx.fillStyle="#fff";ctx.font="bold 12px Georgia";ctx.textAlign="center";
+    ctx.fillText("👁 BEING SEEN",W/2,81);
+  }
+  if(messageT>0&&mode==="play"){
+    ctx.fillStyle="rgba(7,11,29,.78)";rr(W/2-300,H-46,600,34,17);ctx.fill();
+    ctx.fillStyle="#f4e7c3";ctx.font="16px Georgia";ctx.textAlign="center";
+    ctx.fillText(message,W/2,H-24);
+  }
+  if(paused&&mode==="play")overlay("Paused","Press P to resume · R restarts the gallery");
+}
+function overlay(title,sub,extra){
+  ctx.fillStyle="rgba(5,8,24,.72)";ctx.fillRect(0,0,W,H);
+  ctx.fillStyle="rgba(16,23,53,.95)";rr(W/2-330,150,660,300,18);ctx.fill();
+  ctx.strokeStyle="#c9a24d";ctx.lineWidth=3;rr(W/2-330,150,660,300,18);ctx.stroke();
+  ctx.textAlign="center";ctx.fillStyle="#f4e7c3";ctx.font="bold 46px Georgia";
+  ctx.fillText(title,W/2,235);
+  ctx.font="19px Georgia";ctx.fillStyle="#bcd3ff";
+  const lines=(sub||"").split("\n");
+  lines.forEach((s,i)=>ctx.fillText(s,W/2,285+i*30));
+  if(extra){ctx.fillStyle="#ffd75e";ctx.font="bold 20px Georgia";ctx.fillText(extra,W/2,285+lines.length*30+16);}
+}
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  drawWorld();drawHUD();
+  if(mode==="title"){
+    drawGem(W/2,128,"#55c7ff",1.25);
+    overlay("Moonlit Museum Heist",
+      "Three galleries. One thief. Every guard has a flashlight.\n"+
+      "WASD / arrows move · hold Shift to sneak (harder to spot)\n"+
+      "Hide behind crates and walls — they block vision cones.\n"+
+      "Steal each gem, grab coins, reach EXIT unseen.",
+      "Press ENTER to begin the heist");
+  }else if(mode==="caught"){
+    overlay("🚨 Caught!",
+      "A guard's flashlight found you in "+level.name+".\n"+
+      "Watch the cones, break line of sight behind cover,\nand sneak when a patrol turns your way.",
+      "Press R to retry this gallery");
+  }else if(mode==="clear"){
+    overlay("Gallery Cleared! 💎",
+      "The "+level.gemName+" is yours and nobody saw a thing.\nScore so far: "+score,
+      "Press ENTER for the next gallery");
+  }else if(mode==="win"){
+    drawGem(W/2-90,128,"#55c7ff");drawGem(W/2,118,"#39e6a3",1.2);drawGem(W/2+90,128,"#ff5f7a");
+    const t=Math.floor(totalTime);
+    overlay("🏆 Master Thief!",
+      "All three gems stolen, museum none the wiser.\n"+
+      "Final score: "+score+" · Time: "+Math.floor(t/60)+":"+String(t%60).padStart(2,"0")+
+      " · Times caught: "+caught,
+      "Press ENTER to play again");
+  }
+}
+let last=performance.now();
+function loop(now){
+  const dt=Math.min(.033,(now-last)/1000);last=now;
+  if(!SHOT)update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+/* ---------- input ---------- */
+addEventListener("keydown",e=>{
+  const k=e.key.toLowerCase();
+  if(["arrowup","arrowdown","arrowleft","arrowright"," "].includes(k))e.preventDefault();
+  keys.add(k);
+  if(k==="m"){muted=!muted;message=muted?"Sound off":"Sound on";messageT=1.5;}
+  if(k==="p"&&mode==="play")paused=!paused;
+  if(k==="r"&&(mode==="play"||mode==="caught")){loadLevel(levelIndex);mode="play";}
+  if(k==="enter"||k===" "){
+    if(mode==="title"){loadLevel(0,false);mode="play";}
+    else if(mode==="clear"){loadLevel(levelIndex+1);mode="play";}
+    else if(mode==="win"){loadLevel(0,false);mode="play";}
+    else if(mode==="caught"){loadLevel(levelIndex);mode="play";}
+  }
+});
+addEventListener("keyup",e=>keys.delete(e.key.toLowerCase()));
+cv.addEventListener("pointerdown",()=>{if(mode==="title"){loadLevel(0,false);mode="play";}});
+</script>
+</body>
+</html>
