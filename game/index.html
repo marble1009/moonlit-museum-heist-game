@@ -169,7 +169,8 @@ function update(dt){
     if(sees){seenBy=g;strongest=Math.max(strongest,(1-d/view)*(player.sneak?.55:1.15));}
     if(d<30){detection=1;seenBy=g;}
   }
-  detection=clamp(detection+(seenBy?dt*(.35+strongest):-dt*.55),0,1);
+  // breaking line of sight while sneaking shakes off suspicion faster
+  detection=clamp(detection+(seenBy?dt*(.35+strongest):-dt*(player.sneak?.95:.55)),0,1);
   if(detection>=1){mode="caught";caught++;beep(160,.5,"sawtooth",.07);return;}
   if(!hasGem&&dist(player,level.gem)<30){
     hasGem=true;score+=500;message="Got the "+level.gemName+"! Now reach the exit door.";messageT=4;

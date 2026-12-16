@@ -12,6 +12,12 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
+// Moonlit Museum Heist (this entry): a top-down stealth game across three moonlit galleries.
+// Guards patrol with occluded flashlight vision cones; crates and walls block line of sight, so
+// the thief sneaks (Shift) between cover, steals each gallery gem, and reaches the exit unseen.
+const ENTRY_TITLE = 'Moonlit Museum Heist';
+void ENTRY_TITLE;
+
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
