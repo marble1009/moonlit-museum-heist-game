@@ -12,11 +12,15 @@
 </head>
 <body>
 <canvas id="game" width="960" height="600" aria-label="Moonlit Museum Heist stealth game"></canvas>
+<script src="stealth-systems.js"></script>
 <script>
 "use strict";
-/* Moonlit Museum Heist — a complete top-down stealth game in one file.
-   WASD / arrows move · Shift sneaks · steal the gem, then reach the exit.
-   Guards patrol with occluded vision cones; walls and crates block sight. */
+/* Moonlit Museum Heist — a complete top-down stealth game.
+   WASD / arrows move · Shift sneaks silently · mouse aims, click (or F) throws a
+   distraction pebble guards investigate · running footsteps are heard nearby.
+   Guards patrol with occluded vision cones, cameras sweep the later galleries,
+   shadow alcoves hide you, and walls and crates block every sight line.
+   Steal each gallery's gem, then reach the exit unseen. */
 const cv=document.getElementById("game"), ctx=cv.getContext("2d");
 const W=960,H=600, TAU=Math.PI*2;
 const params=new URLSearchParams(location.search);
@@ -53,6 +57,7 @@ const LEVELS=[
 let mode="title", levelIndex=0, level=null, player=null, guards=[], coins=[];
 let hasGem=false, detection=0, seenBy=null, time=0, totalTime=0, score=0, caught=0;
 let message="", messageT=0, paused=false, muted=false, frame=0;
+let alarms=0, nearMisses=0, mouse={x:480,y:300};
 const keys=new Set();
 let audio=null;
 function beep(freq,dur,type="sine",gain=.05){
@@ -69,27 +74,55 @@ function loadLevel(i,keepScore=true){
   levelIndex=i; level=LEVELS[i];
   player={x:level.start.x,y:level.start.y,r:14,angle:-Math.PI/2,sneak:false,moving:false};
   guards=level.guards.map(g=>({x:g.path[0][0],y:g.path[0][1],r:15,path:g.path,speed:g.speed,
-    target:1,wait:0,angle:Math.atan2(g.path[1][1]-g.path[0][1],g.path[1][0]-g.path[0][0]),alert:0}));
+    target:1,wait:0,angle:Math.atan2(g.path[1][1]-g.path[0][1],g.path[1][0]-g.path[0][0]),
+    alert:0,state:"patrol",investigate:null}));
   coins=level.coins.map(c=>({x:c[0],y:c[1],taken:false}));
   hasGem=false; detection=0; seenBy=null; time=0; paused=false;
-  if(!keepScore){score=0;totalTime=0;caught=0;}
-  message="Steal the "+level.gemName+", then slip out unseen."; messageT=4;
+  resetStealthSystems();
+  if(!keepScore){score=0;totalTime=0;caught=0;alarms=0;nearMisses=0;}
+  message="Steal the "+level.gemName+" — click to throw a pebble, Shift to sneak."; messageT=4.5;
 }
 loadLevel(0,false);
 
 /* deterministic screenshot scenes */
 if(SHOT){
-  if(SHOT==="play"){loadLevel(1);player.x=392;player.y=368;player.angle=-.5;player.sneak=true;
-    guards[0].x=520;guards[0].y=160;guards[0].angle=Math.PI;
-    guards[1].x=580;guards[1].y=330;guards[1].angle=Math.PI/2;guards[1].alert=.45;
-    guards[2].x=770;guards[2].y=430;guards[2].angle=Math.PI;
-    hasGem=false;detection=.45;score=350;totalTime=74;time=31;mode="play";}
+  if(SHOT==="play"||SHOT==="heist"){ // cover: Gallery III, gem carried, guards + cameras hunting
+    loadLevel(2);player.x=430;player.y=430;player.angle=-.9;player.sneak=true;player.moving=true;
+    guards[0].x=330;guards[0].y=110;guards[0].angle=.35;
+    guards[1].x=560;guards[1].y=360;guards[1].angle=2.6;guards[1].alert=.55;guards[1].state="investigate";
+    guards[2].x=110;guards[2].y=390;guards[2].angle=-1.2;
+    guards[3].x=850;guards[3].y=390;guards[3].angle=2.9;
+    hasGem=true;detection=.55;score=1850;totalTime=142;time=64;mode="play";
+    noiseRing(610,300,95,"rgba(160,210,255,");noiseRing(610,300,55,"rgba(160,210,255,");
+    popup(610,272,"♪ guards investigate","#bcd3ff");
+    burst(480,104,"#ff5f7a",14);popup(player.x,player.y-34,"+500  Star Ruby!","#ff9db0");
+    message="Got the Star Ruby! Reach the exit — the cameras are sweeping.";messageT=9;
+  }
+  else if(SHOT==="distract"){ // Gallery I: pebble thrown, both guards turning to the noise
+    loadLevel(0);player.x=104;player.y=386;player.angle=-.4;player.sneak=true;player.moving=true;
+    guards[0].x=320;guards[0].y=300;guards[0].angle=-.8;guards[0].state="investigate";
+    guards[1].x=640;guards[1].y=180;guards[1].angle=2.7;guards[1].state="investigate";
+    hasGem=false;detection=.12;score=150;totalTime=38;time=38;mode="play";
+    fx.pebbles.push({x:430,y:300,sx:104,sy:386,tx:700,ty:250,t:.55});
+    noiseRing(700,250,80,"rgba(160,210,255,");
+    popup(700,222,"♪ clink!","#bcd3ff");
+    message="A thrown pebble pulls patrols away from the gem.";messageT=9;
+  }
+  else if(SHOT==="camera"){ // Gallery II: camera cone, shadow alcove, near miss
+    loadLevel(1);player.x=452;player.y=505;player.angle=-1.1;player.sneak=true;
+    guards[0].x=560;guards[0].y=160;guards[0].angle=Math.PI;
+    guards[1].x=580;guards[1].y=350;guards[1].angle=1.9;guards[1].alert=.7;
+    guards[2].x=760;guards[2].y=430;guards[2].angle=Math.PI;
+    hasGem=false;detection=.68;score=700;totalTime=96;time=52;mode="play";
+    burst(482,300,"#39e6a3",12);
+    message="Shadow hides you; the red camera cone does not forgive.";messageT=9;
+  }
   else if(SHOT==="end"||SHOT==="caught"){loadLevel(0);player.x=355;player.y=300;player.angle=.4;
     guards[0].x=320;guards[0].y=300;guards[0].angle=0;guards[0].alert=1;detection=1;caught=1;mode="caught";}
-  else if(SHOT==="win"){loadLevel(2);hasGem=true;score=2450;totalTime=186;mode="win";}
+  else if(SHOT==="win"){loadLevel(2);hasGem=true;score=2850;totalTime=186;nearMisses=3;mode="win";}
   else if(SHOT==="clear"){loadLevel(0);hasGem=true;score=900;totalTime=58;mode="clear";}
   else{loadLevel(0);mode="title";}
-  messageT=0;
+  if(SHOT!=="play"&&SHOT!=="heist"&&SHOT!=="distract"&&SHOT!=="camera")messageT=0;
 }
 
 /* ---------- geometry: sight lines blocked by walls & crates ---------- */
@@ -148,7 +181,22 @@ function update(dt){
     player.x+=dx*sp*dt;player.y+=dy*sp*dt;collide(player);
   }
   for(const g of guards){
-    if(g.wait>0){g.wait-=dt;g.angle+=Math.sin(frame*.02+g.x)*.35*dt;}
+    if(g.state==="investigate"&&g.investigate){
+      // walk to the noise, look around, then drift back to the patrol route
+      const inv=g.investigate,d=Math.hypot(inv.x-g.x,inv.y-g.y);
+      if(d>26){
+        const want=Math.atan2(inv.y-g.y,inv.x-g.x);
+        g.angle+=clamp(angDiff(want,g.angle),-3.2*dt,3.2*dt);
+        g.x+=Math.cos(want)*g.speed*1.25*dt;g.y+=Math.sin(want)*g.speed*1.25*dt;
+        collide(g);
+      }else{
+        inv.look+=dt;g.angle+=Math.sin(frame*.045+g.x)*1.5*dt;
+        if(inv.look>2.2){g.state="patrol";g.investigate=null;
+          let best=1e9;g.path.forEach((p,i)=>{const dd=Math.hypot(p[0]-g.x,p[1]-g.y);
+            if(dd<best){best=dd;g.target=i;}});}
+      }
+    }
+    else if(g.wait>0){g.wait-=dt;g.angle+=Math.sin(frame*.02+g.x)*.5*dt;}
     else{
       const t=g.path[g.target],d=Math.hypot(t[0]-g.x,t[1]-g.y);
       if(d<4){g.target=(g.target+1)%g.path.length;g.wait=.9;}
@@ -159,24 +207,38 @@ function update(dt){
       }
     }
   }
-  // detection: inside a vision cone with clear sight fills the meter
+  updateStealthSystems(dt,{player,guards,onNoise:()=>beep(1250,.07,"triangle",.035)});
+  // detection: inside a vision cone with clear sight fills the meter;
+  // sneaking and shadow slow it, cameras add their own pressure
+  const hidden=inShadow(levelIndex,player);
   seenBy=null;let strongest=0;
   for(const g of guards){
-    const d=dist(g,player),view=player.sneak?205:248;
+    const d=dist(g,player),view=(player.sneak?205:248)*(hidden?.72:1);
     const inCone=d<view&&Math.abs(angDiff(Math.atan2(player.y-g.y,player.x-g.x),g.angle))<.52;
     const sees=inCone&&lineOfSight(g,player);
     g.alert=clamp(g.alert+(sees?dt*1.4:-dt*.7),0,1);
-    if(sees){seenBy=g;strongest=Math.max(strongest,(1-d/view)*(player.sneak?.55:1.15));}
+    if(sees){seenBy=g;strongest=Math.max(strongest,(1-d/view)*(player.sneak?.55:1.15)*(hidden?.5:1));}
     if(d<30){detection=1;seenBy=g;}
   }
+  const camSee=cameraSight(levelIndex,player,totalTime,lineOfSight,angDiff);
+  if(camSee>0){strongest=Math.max(strongest,camSee*.9);if(!seenBy)seenBy="camera";}
   // breaking line of sight while sneaking shakes off suspicion faster
+  const wasHigh=detection>.65;
   detection=clamp(detection+(seenBy?dt*(.35+strongest):-dt*(player.sneak?.95:.55)),0,1);
-  if(detection>=1){mode="caught";caught++;beep(160,.5,"sawtooth",.07);return;}
+  if(wasHigh&&detection<=0&&!fx.nearMissArmed){ // slipped away at the last moment
+    fx.nearMissArmed=true;nearMisses++;score+=25;
+    popup(player.x,player.y-30,"near miss +25","#7dffb0");beep(990,.12,"triangle",.04);
+  }
+  if(detection<.3)fx.nearMissArmed=false;
+  if(detection>=1){mode="caught";caught++;alarms++;beep(160,.5,"sawtooth",.07);return;}
   if(!hasGem&&dist(player,level.gem)<30){
     hasGem=true;score+=500;message="Got the "+level.gemName+"! Now reach the exit door.";messageT=4;
+    burst(level.gem.x,level.gem.y,level.gemColor,22);
+    popup(player.x,player.y-32,"+500  "+level.gemName+"!",level.gemColor);
     beep(880,.18);setTimeout(()=>beep(1320,.25),120);
   }
-  for(const c of coins)if(!c.taken&&dist(player,c)<22){c.taken=true;score+=50;beep(1560,.09,"triangle",.04);}
+  for(const c of coins)if(!c.taken&&dist(player,c)<22){c.taken=true;score+=50;
+    burst(c.x,c.y,"#ffd75e",8);popup(c.x,c.y-16,"+50");beep(1560,.09,"triangle",.04);}
   if(dist(player,level.exit)<34){
     if(hasGem){
       score+=Math.max(100,600-Math.floor(time)*4);
@@ -243,13 +305,37 @@ function drawCone(g){
   grad.addColorStop(1,hot?"rgba(255,90,70,.02)":"rgba(255,214,110,.02)");
   ctx.fillStyle=grad;ctx.fill();
 }
-function drawPerson(p,coat,hat,skin){
-  ctx.fillStyle="rgba(0,0,0,.45)";ctx.beginPath();ctx.ellipse(p.x,p.y+13,15,6,0,0,TAU);ctx.fill();
-  ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.angle);
-  ctx.fillStyle=coat;ctx.beginPath();ctx.ellipse(0,0,15,12,0,0,TAU);ctx.fill();
-  ctx.fillStyle=skin;ctx.beginPath();ctx.arc(3,0,8,0,TAU);ctx.fill();
-  ctx.fillStyle=hat;ctx.beginPath();ctx.arc(1,0,9,Math.PI*.55,Math.PI*1.45);ctx.fill();
-  ctx.fillRect(-10,-10,6,20);
+function drawPerson(p,coat,hat,skin,isGuard=false){
+  const bob=p.moving?Math.sin(frame*.35)*1.6:0;
+  ctx.fillStyle="rgba(0,0,0,.5)";ctx.beginPath();ctx.ellipse(p.x,p.y+16,19,7,0,0,TAU);ctx.fill();
+  ctx.save();ctx.translate(p.x,p.y+bob*.4);ctx.rotate(p.angle);
+  // shoulders / coat, big enough to read at a glance
+  ctx.fillStyle=coat;ctx.beginPath();ctx.ellipse(0,0,19,15,0,0,TAU);ctx.fill();
+  ctx.strokeStyle="rgba(0,0,0,.45)";ctx.lineWidth=2;ctx.stroke();
+  // swinging arms while moving
+  ctx.fillStyle=coat;
+  const swing=p.moving?Math.sin(frame*.35)*6:0;
+  ctx.beginPath();ctx.ellipse(4,-15+swing*.4,7,4.5,-.5,0,TAU);ctx.fill();
+  ctx.beginPath();ctx.ellipse(4,15-swing*.4,7,4.5,.5,0,TAU);ctx.fill();
+  ctx.strokeStyle="rgba(255,215,110,.55)";ctx.lineWidth=1.6;
+  ctx.beginPath();ctx.ellipse(0,0,19,15,0,0,TAU);ctx.stroke();
+  ctx.fillStyle=skin;ctx.beginPath();ctx.arc(4,0,9.5,0,TAU);ctx.fill();
+  if(isGuard){
+    // peaked cap, gold badge, torch in the leading hand
+    ctx.fillStyle=hat;ctx.beginPath();ctx.arc(2,0,10.5,Math.PI*.5,Math.PI*1.5);ctx.fill();
+    ctx.fillRect(-9,-11,7,22);
+    ctx.fillStyle="#ffd75e";ctx.beginPath();ctx.arc(-2,0,3,0,TAU);ctx.fill();
+    ctx.fillStyle="#2b2f3a";ctx.fillRect(14,-3,10,6);
+    ctx.fillStyle="#ffe9a8";ctx.beginPath();ctx.arc(25,0,4,0,TAU);ctx.fill();
+  }else{
+    // thief: hood, eye mask, loot sack on the back
+    ctx.fillStyle=hat;ctx.beginPath();ctx.arc(1,0,11,Math.PI*.45,Math.PI*1.55);ctx.fill();
+    ctx.fillRect(-11,-11,7,22);
+    ctx.fillStyle="#0a0d16";ctx.fillRect(6,-7,6,14);
+    ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(10,-3.5,1.7,0,TAU);ctx.arc(10,3.5,1.7,0,TAU);ctx.fill();
+    ctx.fillStyle="#6e5636";ctx.beginPath();ctx.ellipse(-15,9,9,7,.6,0,TAU);ctx.fill();
+    ctx.strokeStyle="#4a3a20";ctx.lineWidth=2;ctx.stroke();
+  }
   ctx.restore();
 }
 function drawGem(x,y,color,scale=1){
@@ -266,6 +352,16 @@ function drawGem(x,y,color,scale=1){
 }
 function drawWorld(){
   drawFloor();
+  drawMuseumDecor(ctx,levelIndex);
+  drawShadowZones(ctx,levelIndex);
+  // faint dotted patrol routes, so patrols can be learned at a glance
+  ctx.fillStyle="rgba(255,220,150,.4)";
+  for(const g of guards)for(let i=0;i<g.path.length;i++){
+    const a=g.path[i],b=g.path[(i+1)%g.path.length];
+    const n=Math.floor(Math.hypot(b[0]-a[0],b[1]-a[1])/26);
+    for(let j=1;j<n;j++){ctx.beginPath();
+      ctx.arc(a[0]+(b[0]-a[0])*j/n,a[1]+(b[1]-a[1])*j/n,2.2,0,TAU);ctx.fill();}
+  }
   // exit door
   const e=level.exit;
   ctx.fillStyle=hasGem?"#1d7a4d":"#24305f";rr(e.x-26,e.y-34,52,68,7);ctx.fill();
@@ -285,19 +381,34 @@ function drawWorld(){
     ctx.fillStyle="#8a6508";ctx.font="bold 10px Georgia";ctx.textAlign="center";ctx.fillText("$",c.x,c.y+3.5);
   }
   for(const g of guards)drawCone(g);
+  drawCameras(ctx,levelIndex,SHOT?9.5:totalTime,rayHit);
   drawBlockers();
+  // objective guide: ring on the gem (then the exit) + arrow from the thief
+  if(mode==="play")drawObjectiveGuide(ctx,player,hasGem?level.exit:level.gem,
+    hasGem?"#7dffb0":level.gemColor,SHOT?40:frame);
   for(const g of guards){
-    drawPerson(g,"#274690","#16265c","#e8b98d");
-    // flashlight + alert mark
-    ctx.fillStyle="#ffe9a8";ctx.beginPath();
-    ctx.arc(g.x+Math.cos(g.angle)*16,g.y+Math.sin(g.angle)*16,4,0,TAU);ctx.fill();
-    if(g.alert>.05){ctx.fillStyle=g.alert>.6?"#ff5040":"#ffd75e";
-      ctx.font="bold 22px Georgia";ctx.textAlign="center";ctx.fillText("!",g.x,g.y-24);}
+    g.moving=g.state==="investigate"||g.wait<=0;
+    drawPerson(g,"#2c4fa3","#16265c","#e8b98d",true);
+    if(g.alert>.05||g.state==="investigate"){
+      const mark=g.alert>.6?"!":g.alert>.05?"!":"?";
+      ctx.fillStyle=g.alert>.6?"#ff5040":g.alert>.05?"#ffd75e":"#bcd3ff";
+      ctx.font="bold 26px Georgia";ctx.textAlign="center";
+      ctx.fillText(mark,g.x,g.y-28);
+    }
   }
-  drawPerson(player,player.sneak?"#20242e":"#2e3444","#10131c","#e8b98d");
-  if(hasGem)drawGem(player.x+14,player.y-14,level.gemColor,.55);
-  if(player.sneak){ctx.fillStyle="#bcd3ff";ctx.font="11px Georgia";ctx.textAlign="center";
-    ctx.fillText("sneaking",player.x,player.y+30);}
+  drawPerson(player,player.sneak?"#232936":"#39415a","#12151f","#e8b98d");
+  if(hasGem)drawGem(player.x+16,player.y-16,level.gemColor,.55);
+  const hidden=inShadow(levelIndex,player);
+  if(hidden||player.sneak){ctx.fillStyle=hidden?"#9fc0ff":"#bcd3ff";
+    ctx.font="bold 12px Georgia";ctx.textAlign="center";
+    ctx.fillText(hidden?"☾ hidden":"sneaking",player.x,player.y+34);}
+  drawStealthFx(ctx);
+  // mouse aim reticle for the pebble throw
+  if(mode==="play"&&!SHOT){
+    ctx.strokeStyle=fx.throwCooldown>0?"rgba(160,170,200,.4)":"rgba(190,220,255,.9)";
+    ctx.lineWidth=1.6;ctx.beginPath();ctx.arc(mouse.x,mouse.y,9,0,TAU);ctx.stroke();
+    ctx.beginPath();ctx.arc(mouse.x,mouse.y,2,0,TAU);ctx.fillStyle="#d8e4ff";ctx.fill();
+  }
 }
 function drawHUD(){
   ctx.fillStyle="rgba(7,11,29,.92)";ctx.fillRect(0,0,W,56);
@@ -306,17 +417,22 @@ function drawHUD(){
   ctx.fillText("🌙 Moonlit Museum Heist",18,35);
   ctx.font="15px Georgia";ctx.fillStyle="#bcd3ff";
   ctx.fillText(level.name,330,35);
-  ctx.fillStyle="#ffd75e";ctx.fillText("Score "+score,640,35);
+  ctx.fillStyle="#ffd75e";ctx.fillText("Score "+score,612,35);
   ctx.fillStyle="#bcd3ff";
   const t=Math.floor(totalTime);
-  ctx.fillText("⏱ "+Math.floor(t/60)+":"+String(t%60).padStart(2,"0"),745,35);
-  ctx.fillText(hasGem?"💎 carried":"💎 steal it",825,35);
+  ctx.fillText("⏱ "+Math.floor(t/60)+":"+String(t%60).padStart(2,"0"),712,35);
+  ctx.fillStyle=hasGem?"#7dffb0":level.gemColor;
+  ctx.fillText(hasGem?"➜ reach EXIT":"💎 steal the gem",782,35);
+  // pebble readiness pip
+  ctx.fillStyle=fx.throwCooldown>0?"#5a6a8c":"#d8e4ff";
+  ctx.beginPath();ctx.arc(928,29,6,0,TAU);ctx.fill();
+  ctx.fillStyle="#8fa3e8";ctx.font="10px Georgia";ctx.fillText("pebble",912,48);
   // detection eye meter
   if(detection>.01&&mode==="play"){
-    ctx.fillStyle="rgba(0,0,0,.55)";rr(W/2-110,66,220,22,11);ctx.fill();
-    ctx.fillStyle=detection>.65?"#ff5040":"#ffd75e";rr(W/2-104,70,208*detection,14,7);ctx.fill();
+    ctx.fillStyle="rgba(0,0,0,.65)";rr(W/2-110,94,220,22,11);ctx.fill();
+    ctx.fillStyle=detection>.65?"#ff5040":"#ffd75e";rr(W/2-104,98,208*detection,14,7);ctx.fill();
     ctx.fillStyle="#fff";ctx.font="bold 12px Georgia";ctx.textAlign="center";
-    ctx.fillText("👁 BEING SEEN",W/2,81);
+    ctx.fillText("👁 BEING SEEN",W/2,109);
   }
   if(messageT>0&&mode==="play"){
     ctx.fillStyle="rgba(7,11,29,.78)";rr(W/2-300,H-46,600,34,17);ctx.fill();
@@ -342,10 +458,10 @@ function draw(){
   if(mode==="title"){
     drawGem(W/2,128,"#55c7ff",1.25);
     overlay("Moonlit Museum Heist",
-      "Three galleries. One thief. Every guard has a flashlight.\n"+
-      "WASD / arrows move · hold Shift to sneak (harder to spot)\n"+
-      "Hide behind crates and walls — they block vision cones.\n"+
-      "Steal each gem, grab coins, reach EXIT unseen.",
+      "Three galleries. One thief. Flashlights, cameras, one way out.\n"+
+      "WASD move · Shift sneaks silently · running footsteps are heard\n"+
+      "Click / F throws a pebble — guards investigate the noise ♪\n"+
+      "Hide in ☾ shadow and behind cover; steal each gem, reach EXIT.",
       "Press ENTER to begin the heist");
   }else if(mode==="caught"){
     overlay("🚨 Caught!",
@@ -359,10 +475,13 @@ function draw(){
   }else if(mode==="win"){
     drawGem(W/2-90,128,"#55c7ff");drawGem(W/2,118,"#39e6a3",1.2);drawGem(W/2+90,128,"#ff5f7a");
     const t=Math.floor(totalTime);
+    const rank=caught===0&&alarms===0?"👻 GHOST — never seen":
+      caught===0?"🌙 Shadow — never caught":"🦝 Lucky Raccoon — got away with it";
     overlay("🏆 Master Thief!",
       "All three gems stolen, museum none the wiser.\n"+
-      "Final score: "+score+" · Time: "+Math.floor(t/60)+":"+String(t%60).padStart(2,"0")+
-      " · Times caught: "+caught,
+      "Rank: "+rank+"\n"+
+      "Score: "+score+" · Time: "+Math.floor(t/60)+":"+String(t%60).padStart(2,"0")+
+      " · Near misses: "+nearMisses+" · Caught: "+caught,
       "Press ENTER to play again");
   }
 }
@@ -381,6 +500,9 @@ addEventListener("keydown",e=>{
   if(["arrowup","arrowdown","arrowleft","arrowright"," "].includes(k))e.preventDefault();
   keys.add(k);
   if(k==="m"){muted=!muted;message=muted?"Sound off":"Sound on";messageT=1.5;}
+  if(k==="f"&&mode==="play"&&!paused){
+    if(throwPebble(player,mouse.x,mouse.y))beep(700,.06,"triangle",.03);
+  }
   if(k==="p"&&mode==="play")paused=!paused;
   if(k==="r"&&(mode==="play"||mode==="caught")){loadLevel(levelIndex);mode="play";}
   if(k==="enter"||k===" "){
@@ -391,7 +513,19 @@ addEventListener("keydown",e=>{
   }
 });
 addEventListener("keyup",e=>keys.delete(e.key.toLowerCase()));
-cv.addEventListener("pointerdown",()=>{if(mode==="title"){loadLevel(0,false);mode="play";}});
+function canvasPoint(e){
+  const r=cv.getBoundingClientRect();
+  return {x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};
+}
+cv.addEventListener("pointermove",e=>{mouse=canvasPoint(e);});
+cv.addEventListener("pointerdown",e=>{
+  mouse=canvasPoint(e);
+  if(mode==="title"){loadLevel(0,false);mode="play";}
+  else if(mode==="play"&&!paused){
+    if(throwPebble(player,clamp(mouse.x,36,W-36),clamp(mouse.y,84,H-30)))
+      beep(700,.06,"triangle",.03);
+  }
+});
 </script>
 </body>
 </html>
